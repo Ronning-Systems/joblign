@@ -11,3 +11,6 @@ __pycache__/
 backend/venv/
 mcp_server/venv/
 recordings/
+.venv/
+venv/
+joblign.zip
