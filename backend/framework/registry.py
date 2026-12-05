@@ -75,8 +75,15 @@ def create_run(
 
     db.commit()
     db.refresh(run)
+
     append_event(db, run.id, "run_queued", {"workflow": workflow, "job_id": job_id})
-    db.commit()
+
+    # Pin the exact pack set this run uses (issue #19): packset id on
+    # the row, per-pack map in the event log, immutable once recorded.
+    # Lazy import: promptpacks calls back into registry for events.
+    from framework import promptpacks as framework_promptpacks
+    framework_promptpacks.pin_packs_for_run(db, run)
+    db.refresh(run)
     return run
 
 

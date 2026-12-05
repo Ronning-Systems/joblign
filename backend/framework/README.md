@@ -66,7 +66,9 @@ raw SQL appears outside `backend/framework/` (alembic exempt).
   #19 (J3).
 - Scoring/ranking logic still writes through the legacy paths; the
   weighting registry is #16/#17 (J4). `settings.py` pins the honest
-  pre-weighting versions (`legacy-single-score-v0`, `inline-agents-v0`).
+  pre-weighting versions (`legacy-single-score-v0`, `inline-agents-v0`) — as
+  of issue #19 the prompt-pack pin is the real `packset-<hash>` id of the
+  donor `.opencode` markdown discovered by framework/promptpacks.py.
 - Scoring start routes (ATS/industry-panel) still keep progress in memory
   only; resume & cover-letter generation are registry-backed.
 - Generation start does not yet hard-require a candidate profile (a run
