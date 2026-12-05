@@ -94,9 +94,15 @@ class JobApplication(Base):
     user_id = Column(Integer, ForeignKey("users.id"), nullable=True)
 
     # Application tracking — 10 stages, matching the frontend dropdown:
-    # saved, applied, phone_screen, interview, executive_call, offered,
-    # rejected, withdrawn, not_pursuing, closed
     stage = Column(String, default="saved")  # saved, applied, phone_screen, interview, executive_call, offered, rejected, withdrawn, not_pursuing, closed
+
+    # Canonical lifecycle status (framework-owned; see
+    # backend/framework/statuses.py). This is the only lifecycle field a
+    # workflow writes; `stage` stays as the presentation column the UI
+    # reads. Populated from `stage` by migration, kept in sync by the
+    # status write path (which also records the provenance source of
+    # every change in `history`).
+    canonical_status = Column(String, index=True)
     applied_date = Column(DateTime)
     response_received = Column(Boolean, default=False)
     response_date = Column(DateTime)
@@ -219,19 +225,195 @@ class ArtifactScore(Base):
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
+# ---------------------------------------------------------------------------
+# Framework storage (M1 foundation). These tables are owned by
+# backend/framework/ — routes must read them through the framework
+# modules (registry.py, profile.py, settings.py) and never write to
+# them directly.
+# ---------------------------------------------------------------------------
+
+
+class CandidateProfile(Base):
+    """One candidate profile per account (issue: first-class profile).
+
+    Holds the material every evaluation and document depends on.
+    Personal data: never log full contents; runs carry serialised
+    snapshots, not FKs to this row.
+    """
+
+    __tablename__ = "candidate_profiles"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, unique=True, index=True)
+
+    full_name = Column(String)
+    email = Column(String)
+    phone = Column(String)
+    city = Column(String)
+    document_location = Column(String)      # location published on documents
+    approved_corridors = Column(JSON, default=list)   # structured travel ranges
+    languages = Column(JSON, default=list)            # [{language, proficiency}]
+    pay_floor_amount = Column(String)                 # keep as string to accept "120k", "120000"
+    pay_floor_currency = Column(String, default="USD")
+    deal_breakers = Column(JSON, default=list)
+    target_sectors = Column(JSON, default=list)
+    resume_language = Column(String, default="en")
+
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class CandidateProfileSnapshot(Base):
+    """Immutable serialised copy of the profile, keyed by run id.
+
+    Deliberately NO foreign key to candidate_profiles: the snapshot must
+    keep the values a run started with even if the live profile is later
+    edited or deleted.
+    """
+
+    __tablename__ = "candidate_profile_snapshots"
+
+    id = Column(Integer, primary_key=True, index=True)
+    run_id = Column(Integer, nullable=False, index=True)   # framework_runs.id, no FK by design
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    payload = Column(JSON, nullable=False)   # serialised profile values
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class SeenPosting(Base):
+    """Postings already seen, deduped by job id (framework ingestion base)."""
+
+    __tablename__ = "framework_seen_postings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    title = Column(String)
+    company = Column(String)
+    url = Column(String)
+    portal = Column(String)
+    status = Column(String)
+    posted_date = Column(DateTime)
+    deadline = Column(DateTime)
+    fit_score = Column(String)
+    fit_notes = Column(Text)
+    # Provenance: where this posting came from and what touched it last.
+    source_portal = Column(String)
+    source_ref = Column(String)              # message id / run id
+    last_run_id = Column(Integer)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class RankingScore(Base):
+    """Per-dimension ranking score for one job, versioned by weighting.
+
+    One row per (user, job, weighting_version) evaluation, so a stored
+    aggregate can be recomputed from its parts.
+    """
+
+    __tablename__ = "framework_ranking_scores"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
+    weighting_version = Column(String, nullable=False)   # not null: a score without its weighting version is meaningless
+    run_id = Column(Integer, index=True)
+    # The four fit dimensions plus the computed pay score.
+    dimension_fit = Column(String)
+    dimension_growth = Column(String)
+    dimension_stability = Column(String)
+    dimension_alignment = Column(String)
+    pay_score = Column(String)
+    aggregate = Column(String)
+    verdict = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class FrameworkRun(Base):
+    """Durable run record for every model-backed action.
+
+    Replaces process-local progress dictionaries as the source of truth
+    for what ran, when, under which versions, and what it cost.
+    """
+
+    __tablename__ = "framework_runs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), nullable=False, index=True)
+    job_id = Column(Integer, ForeignKey("jobs.id"), index=True)
+    workflow = Column(String, nullable=False)      # e.g. resume_generation, cover_letter_generation, scoring
+    state = Column(String, nullable=False, default="queued", index=True)  # queued|running|completed|failed|cancelled
+    # Version pins resolved at start (framework/settings.py).
+    prompt_pack_version = Column(String)
+    weighting_version = Column(String)
+    framework_version = Column(String)
+    portal_set = Column(JSON, default=list)
+    # Cost counters.
+    input_tokens = Column(Integer, default=0)
+    output_tokens = Column(Integer, default=0)
+    estimated_cost_usd = Column(String)            # string keeps SQLite/Postgres parity without a numeric type
+    # Progress mirror of the hot-path fields (step/percent) so a status
+    # route can reconstruct state after a restart.
+    step = Column(String)
+    percent = Column(Integer)
+    error = Column(Text)
+    started_at = Column(DateTime)
+    completed_at = Column(DateTime)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+
+class FrameworkRunEvent(Base):
+    """Ordered event log under a run. Unique on (run_id, sequence)."""
+
+    __tablename__ = "framework_run_events"
+    __table_args__ = (
+        Index("uq_framework_run_events_run_seq", "run_id", "seq", unique=True),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    run_id = Column(Integer, nullable=False)      # framework_runs.id, no FK so run rows can be pruned
+    seq = Column(Integer, nullable=False)         # 1-based ordered sequence
+    kind = Column(String, nullable=False)         # run_queued, run_started, progress, run_completed, ...
+    payload = Column(JSON)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class PromptPack(Base):
+    """Versioned prompt pack (name, version, body hash)."""
+
+    __tablename__ = "framework_prompt_packs"
+    __table_args__ = (
+        Index("uq_framework_prompt_packs_name_version", "name", "version", unique=True),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, nullable=False)
+    version = Column(String, nullable=False)
+    body_hash = Column(String, nullable=False)     # sha256 of the pack body
+    body = Column(Text)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
 # Database setup - PostgreSQL for production, SQLite for local dev
 DATABASE_URL = os.getenv("DATABASE_URL")
 
 if DATABASE_URL:
     # Production: PostgreSQL (e.g., Cloud SQL via Unix socket)
     logger.info(f"Using PostgreSQL database from DATABASE_URL")
+    _connect_args = {"connect_timeout": 10}
+    if DATABASE_URL.startswith("sqlite"):
+        # SQLite via DATABASE_URL (test harness): sqlite3.Connection
+        # does not understand the Postgres connect_timeout kwarg.
+        _connect_args = {"check_same_thread": False}
     engine = create_engine(
         DATABASE_URL,
         pool_size=5,
         max_overflow=5,
         pool_pre_ping=True,
         pool_recycle=300,
-        connect_args={"connect_timeout": 10},
+        connect_args=_connect_args,
     )
 else:
     # Local dev: SQLite fallback
