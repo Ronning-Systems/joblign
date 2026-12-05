@@ -963,6 +963,14 @@
                 <button class="btn btn-primary" id="btn-add-job">
                     <i class="fas fa-plus"></i> Add Job to Tracker
                 </button>
+                <!-- View switcher: the job-o-tron surfaces (issue #34 placement;
+                     the board is the default view) -->
+                <div style="display:flex; gap:6px; align-items:center; border-left:1px solid var(--gray-200); padding-left:12px; margin-left:8px;" id="view-nav">
+                    <button class="btn btn-secondary" data-view="board">Board</button>
+                    <button class="btn btn-secondary" data-view="ranking"><i class="fas fa-ranking-star"></i> Fit Ranking</button>
+                    <button class="btn btn-secondary" data-view="framework"><i class="fas fa-layer-group"></i> Framework</button>
+                    <button class="btn btn-secondary" data-view="runs"><i class="fas fa-list-check"></i> Runs</button>
+                </div>
             </div>
             <div style="display: flex; gap: 8px; align-items: center;">
                 <input type="text" id="search-input" placeholder="Search company, position, location..."
@@ -997,6 +1005,53 @@
                  labels editable without a code change is the remaining part of
                  issue #68. -->
         </div>
+
+        <!-- ═══ Job-o-tron surface panels (issue #34 scope: placement only).
+             Hidden by default; one click away from the board via #view-nav. ═══ -->
+
+        <!-- Fit Ranking shortlist panel -->
+        <section id="view-panel-ranking" style="display:none;">
+            <div class="card">
+                <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; padding:14px 20px; border-bottom:1px solid var(--gray-200);">
+                    <div>
+                        <h2 style="font-size:1.05rem; margin:0;"><i class="fas fa-ranking-star"></i> Fit Ranking — job-o-tron shortlist</h2>
+                        <small style="color:var(--gray-500);">Ranking order from the engine: clearing posts first, hard-stop "fails" for visibility, unscored last.</small>
+                    </div>
+                    <div style="display:flex; gap:8px; align-items:center;">
+                        <label for="ranking-version" style="font-size:0.85rem; color:var(--gray-600); font-weight:500;">Weighting:</label>
+                        <select id="ranking-version" style="font-size:0.9rem; padding:6px 10px; border:1px solid var(--gray-300); border-radius:6px; background:white;">
+                            <!-- populated from weighting_versions -->
+                        </select>
+                        <button class="btn btn-primary" id="btn-rerank" title="Recompute all scores under the selected weighting version"><i class="fas fa-rotate"></i> Re-rank</button>
+                        <button class="btn btn-secondary" id="btn-ranking-refresh" title="Reload from the API"><i class="fas fa-sync-alt"></i></button>
+                        <span id="ranking-active-version" style="font-size:0.8rem; color:var(--gray-600);"></span>
+                        <span id="ranking-status" style="font-size:0.8rem;"></span>
+                    </div>
+                </div>
+                <div id="ranking-body" style="padding:16px 20px;"><em style="color:var(--gray-500)">Loading shortlist…</em></div>
+            </div>
+        </section>
+
+        <!-- Framework panel -->
+        <section id="view-panel-framework" style="display:none;">
+            <div class="card">
+                <div style="padding:14px 20px; border-bottom:1px solid var(--gray-200);">
+                    <h2 style="font-size:1.05rem; margin:0;"><i class="fas fa-layer-group"></i> Framework — versions and prompt pack registry</h2>
+                </div>
+                <div id="framework-body" style="padding:16px 20px;"><em style="color:var(--gray-500)">Loading framework…</em></div>
+            </div>
+        </section>
+
+        <!-- Runs panel -->
+        <section id="view-panel-runs" style="display:none;">
+            <div class="card">
+                <div style="padding:14px 20px; border-bottom:1px solid var(--gray-200); display:flex; justify-content:space-between; align-items:center;">
+                    <h2 style="font-size:1.05rem; margin:0;"><i class="fas fa-list-check"></i> Runs — generation run registry</h2>
+                    <button class="btn btn-secondary" id="btn-runs-refresh" title="Reload from the API"><i class="fas fa-sync-alt"></i></button>
+                </div>
+                <div id="runs-body" style="padding:16px 20px;"><em style="color:var(--gray-500)">Loading runs…</em></div>
+            </div>
+        </section>
     </div>
 
     <!-- Notification Dropdown Panel -->
@@ -5298,6 +5353,211 @@ The AI will automatically extract:
                 <div style="font-size:0.75rem; color:var(--gray-500); margin-top:6px;">${s.model_used || ''} · ${s.created_at || ''}</div>
             </div>`;
         }
+
+        // ─── Job-o-tron surfaces: view switching + the three panels ───
+        // Fit Ranking (issue #20 API), Framework settings, run registry.
+        // Data is fetched fresh every time a view is shown.
+
+        function showView(name) {
+            document.getElementById('board-grid').style.display = (name === 'board') ? '' : 'none';
+            document.querySelectorAll('[id^="view-panel-"]').forEach(s => s.style.display = 'none');
+            const panel = document.getElementById('view-panel-' + name);
+            if (panel) panel.style.display = 'block';
+            document.querySelectorAll('#view-nav .btn').forEach(b => {
+                const on = b.dataset.view === name;
+                b.style.background = on ? 'var(--primary)' : '';
+                b.style.color = on ? 'white' : '';
+                b.style.borderColor = on ? 'var(--primary)' : '';
+            });
+            if (name === 'ranking') loadRanking();
+            if (name === 'framework') loadFramework();
+            if (name === 'runs') loadRuns();
+        }
+
+        document.querySelectorAll('#view-nav .btn').forEach(btn => {
+            btn.addEventListener('click', () => showView(btn.dataset.view));
+        });
+
+        const rankingSubscoreLabels = [
+            ['technical', 'Technical'], ['experience', 'Experience'], ['behavioral', 'Behavioral'],
+            ['career', 'Career'], ['pay', 'Pay'],
+        ];
+
+        function bandColor(band) {
+            if (!band) return 'var(--gray-500)';
+            const b = band.toLowerCase();
+            if (b.includes('strong')) return '#15803d';
+            if (b.includes('good')) return '#1d4ed8';
+            if (b.includes('weak') || b.includes('fail')) return '#b91c1c';
+            return 'var(--gray-600)';
+        }
+
+        function renderRanking(data) {
+            const versionSel = document.getElementById('ranking-version');
+            versionSel.innerHTML = (data.weighting_versions || []).map(v =>
+                `<option value="${escapeHtml(v)}"${v === data.weighting_version ? ' selected' : ''}>${escapeHtml(v)}</option>`
+            ).join('');
+            document.getElementById('ranking-active-version').textContent = `active weighting: ${data.weighting_version}`;
+
+            const jobs = data.jobs || [];
+            let html = `<div style="font-size:0.85rem; color:var(--gray-600); margin-bottom:10px;">${jobs.filter(j => j.fit_score !== null && j.band_qualification !== 'fails').length} clearing · jobs listed: ${jobs.length} · weighting version: <strong>${escapeHtml(data.weighting_version)}</strong></div>`;
+            if (!jobs.length) {
+                html += '<em style="color:var(--gray-500)">No jobs to rank yet — add jobs to the tracker first.</em>';
+            }
+            html += '<div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:0.85rem;">';
+            html += '<thead><tr style="text-align:left; color:var(--gray-500); border-bottom:2px solid var(--gray-200);">'
+                + ['#', 'Job', 'Fit score', 'Band', 'Technical', 'Experience', 'Behavioral', 'Career', 'Pay', 'Pay tier', 'Qualification', 'Weighting'].map(h => `<th style="padding:8px 10px;">${h}</th>`).join('')
+                + '</tr></thead><tbody>';
+            jobs.forEach((j, i) => {
+                const unscored = j.fit_score === null || j.fit_score === undefined;
+                if (unscored) {
+                    html += `<tr style="border-bottom:1px solid var(--gray-100); color:var(--gray-500);">`
+                        + `<td style="padding:10px;">${i + 1}</td>`
+                        + `<td style="padding:10px;"><strong>${escapeHtml(j.title || '')}</strong><br><small>${escapeHtml(j.company || '')}</small></td>`
+                        + `<td style="padding:10px;" colspan="10"><span style="background:var(--gray-100); border-radius:10px; padding:2px 10px; font-weight:600;">Unscored</span> — run the scoring workflow to rank this job</td>`
+                        + `</tr>`;
+                    return;
+                }
+                const ss = j.subscores || {};
+                const cells = rankingSubscoreLabels.map(([k]) =>
+                    `<td style="padding:10px;">${ss[k] === null || ss[k] === undefined ? '—' : ss[k]}</td>`).join('');
+                html += `<tr style="border-bottom:1px solid var(--gray-100);${j.band_qualification === 'fails' ? ' opacity:0.75;' : ''}">`
+                    + `<td style="padding:10px;">${i + 1}</td>`
+                    + `<td style="padding:10px;"><strong>${escapeHtml(j.title || '')}</strong><br><small>${escapeHtml(j.company || '')}${j.location ? ' · ' + escapeHtml(j.location) : ''}</small></td>`
+                    + `<td style="padding:10px; font-weight:700;">${j.fit_score}</td>`
+                    + `<td style="padding:10px; color:${bandColor(j.band)}; font-weight:600;">${escapeHtml(j.band || '—')}</td>`
+                    + cells
+                    + `<td style="padding:10px;">${j.pay_tier === null || j.pay_tier === undefined ? '—' : j.pay_tier}</td>`
+                    + `<td style="padding:10px;">${escapeHtml(j.band_qualification || '—')}</td>`
+                    + `<td style="padding:10px;">${escapeHtml(j.weighting_version || data.weighting_version)}</td>`
+                    + `</tr>`;
+            });
+            html += '</tbody></table></div>';
+            html += `<div style="margin-top:10px; font-size:0.78rem; color:var(--gray-500);">Sub-scores technical / experience / behavioral / career / pay feed the aggregate fit score. "fails" = shortlist hard stop (shown, never ranked on top). Re-rank recomputes and persists scores under the selected weighting version (model-free path).</div>`;
+            document.getElementById('ranking-body').innerHTML = html;
+        }
+
+        async function loadRanking() {
+            const body = document.getElementById('ranking-body');
+            try {
+                const sel = document.getElementById('ranking-version').value;
+                const qs = sel ? `?weighting_version=${encodeURIComponent(sel)}` : '';
+                const resp = await apiFetch(`${API_URL}/framework/ranking${qs}`);
+                if (!resp.ok) throw new Error(`GET /api/framework/ranking ${resp.status}`);
+                renderRanking(await resp.json());
+            } catch (err) {
+                console.error('Error loading ranking:', err);
+                body.innerHTML = `<em style="color:var(--danger)">Failed to load ranking: ${escapeHtml(err.message)}</em>`;
+            }
+        }
+
+        document.getElementById('btn-ranking-refresh').addEventListener('click', loadRanking);
+
+        document.getElementById('btn-rerank').addEventListener('click', async () => {
+            const btn = document.getElementById('btn-rerank');
+            const version = document.getElementById('ranking-version').value;
+            if (!version) return;
+            btn.disabled = true;
+            const original = btn.innerHTML;
+            btn.innerHTML = '<i class="fas fa-rotate fa-spin"></i> Re-ranking…';
+            try {
+                const resp = await apiFetch(`${API_URL}/framework/ranking/rerank`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ weighting_version: version }),
+                });
+                if (!resp.ok) throw new Error(`POST /api/framework/ranking/rerank ${resp.status}`);
+                renderRanking(await resp.json());
+                const statusEl = document.getElementById('ranking-status');
+                if (statusEl) {
+                    statusEl.textContent = 'Re-ranked under ' + version + '.';
+                    statusEl.style.color = 'var(--gray-500)';
+                }
+            } catch (err) {
+                console.error('Re-rank failed:', err);
+                const statusEl = document.getElementById('ranking-status');
+                if (statusEl) {
+                    statusEl.textContent = 'Re-rank failed: ' + err.message;
+                    statusEl.style.color = 'var(--danger)';
+                }
+            } finally {
+                btn.disabled = false;
+                btn.innerHTML = original;
+            }
+        });
+
+        async function loadFramework() {
+            const body = document.getElementById('framework-body');
+            try {
+                const resp = await apiFetch(`${API_URL}/framework`);
+                if (!resp.ok) throw new Error(`GET /api/framework ${resp.status}`);
+                const data = await resp.json();
+                const packs = data.prompt_packs || [];
+                let html = '<div style="display:flex; flex-wrap:wrap; gap:12px; margin-bottom:14px;">'
+                    + [['Framework version', data.framework_version], ['Weighting version', data.weighting_version], ['Prompt pack version (packset hash)', data.prompt_pack_version]]
+                        .map(([label, value]) => `<div style="border:1px solid var(--gray-200); border-radius:8px; padding:10px 14px; min-width:180px;">
+                              <div style="font-size:0.72rem; color:var(--gray-500);">${label}</div>
+                              <div style="font-weight:700; font-size:0.95rem;">${escapeHtml(String(value ?? '—'))}</div></div>`).join('')
+                    + '</div>';
+                html += `<div style="font-weight:600; margin-bottom:6px;">Discovered prompt packs (${packs.length})</div>`;
+                if (!packs.length) {
+                    html += '<em style="color:var(--gray-500)">No prompt packs discovered.</em>';
+                } else {
+                    html += '<div style="overflow-x:auto; max-height:420px; overflow-y:auto;"><table style="width:100%; border-collapse:collapse; font-size:0.85rem;"><thead><tr style="text-align:left; color:var(--gray-500); border-bottom:2px solid var(--gray-200);"><th style="padding:8px 10px;">Pack</th><th style="padding:8px 10px;">Version</th><th style="padding:8px 10px;">Body hash (12)</th></tr></thead><tbody>'
+                        + packs.map(p => `<tr style="border-bottom:1px solid var(--gray-100);"><td style="padding:6px 10px;">${escapeHtml(p.name || '—')}</td><td style="padding:6px 10px;">${escapeHtml(String(p.version ?? '—'))}</td><td style="padding:6px 10px; font-family:monospace; font-size:0.78rem;">${escapeHtml(String(p.body_hash ?? '—'))}</td></tr>`).join('')
+                        + '</tbody></table></div>';
+                }
+                body.innerHTML = html;
+            } catch (err) {
+                console.error('Error loading framework:', err);
+                body.innerHTML = `<em style="color:var(--danger)">Failed to load framework: ${escapeHtml(err.message)}</em>`;
+            }
+        }
+
+        async function loadRuns() {
+            const body = document.getElementById('runs-body');
+            try {
+                const resp = await apiFetch(`${API_URL}/runs?limit=50`);
+                if (!resp.ok) throw new Error(`GET /api/runs ${resp.status}`);
+                const runs = await resp.json();
+                if (!runs.length) {
+                    body.innerHTML = '<em style="color:var(--gray-500)">No runs yet — generation actions register here.</em>';
+                    return;
+                }
+                let html = '<div style="overflow-x:auto;"><table style="width:100%; border-collapse:collapse; font-size:0.85rem;"><thead>'
+                    + '<tr style="text-align:left; color:var(--gray-500); border-bottom:2px solid var(--gray-200);">'
+                    + ['Run', 'Workflow', 'State', 'Prompt pack', 'Weighting', 'Framework', 'Step / %', 'Cost counters', 'Started', 'Updated']
+                        .map(h => `<th style="padding:8px 10px;">${h}</th>`).join('')
+                    + '</tr></thead><tbody>';
+                runs.forEach(r => {
+                    const stateColor = r.state === 'completed' ? '#15803d' : (r.state === 'failed' ? '#b91c1c' : 'var(--gray-600)');
+                    const cost = (r.input_tokens || r.output_tokens || r.estimated_cost_usd)
+                        ? `${r.input_tokens ?? 0} in / ${r.output_tokens ?? 0} out${r.estimated_cost_usd != null ? ' · $' + escapeHtml(r.estimated_cost_usd) : ''}`
+                        : '—';
+                    html += `<tr style="border-bottom:1px solid var(--gray-100);">`
+                        + `<td style="padding:8px 10px;">#${r.id}</td>`
+                        + `<td style="padding:8px 10px;">${escapeHtml(r.workflow || '—')}</td>`
+                        + `<td style="padding:8px 10px; color:${stateColor}; font-weight:600;">${escapeHtml(r.state || '—')}</td>`
+                        + `<td style="padding:8px 10px; font-family:monospace; font-size:0.78rem;">${escapeHtml(String(r.prompt_pack_version ?? '—'))}</td>`
+                        + `<td style="padding:8px 10px;">${escapeHtml(String(r.weighting_version ?? '—'))}</td>`
+                        + `<td style="padding:8px 10px;">${escapeHtml(String(r.framework_version ?? '—'))}</td>`
+                        + `<td style="padding:8px 10px;">${escapeHtml(r.step ? `${r.step}${r.percent != null ? ' · ' + r.percent + '%' : ''}` : '—')}</td>`
+                        + `<td style="padding:8px 10px;">${cost}</td>`
+                        + `<td style="padding:8px 10px; white-space:nowrap;">${escapeHtml(String(r.created_at ?? '—'))}</td>`
+                        + `<td style="padding:8px 10px; white-space:nowrap;">${escapeHtml(String(r.updated_at ?? '—'))}</td>`
+                        + `</tr>`;
+                });
+                html += '</tbody></table></div>';
+                body.innerHTML = html;
+            } catch (err) {
+                console.error('Error loading runs:', err);
+                body.innerHTML = `<em style="color:var(--danger)">Failed to load runs: ${escapeHtml(err.message)}</em>`;
+            }
+        }
+
+        document.getElementById('btn-runs-refresh').addEventListener('click', loadRuns);
+
+        showView('board');
 
         // Make functions available to inline onclick handlers
         window.reviseResume = reviseResume;
