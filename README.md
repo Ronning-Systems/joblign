@@ -95,6 +95,36 @@ tailored cover letters, and align your resume to each role.
 └────────────────────────────────────────────────────────┘
 ```
 
+## Round-1 framework migration (2026-12-05)
+
+The first slice of the job-o-tron migration landed on local `main`
+(branches `migration/round1/*`, merge-verified, nothing pushed):
+
+- `backend/framework/` — engine boundary package (issues #4–#9): validated
+  canonical-status write path, durable run registry + event log, per-account
+  profile, framework settings with per-run version pins
+  (`GET /api/framework`, `GET/PUT /api/profile`, `GET /api/runs`).
+- `backend/framework/weighting.py` — versioned weighting registry with pay
+  as a weighted dimension, sub-score persistence, model-free re-rank
+  (issues #16–#17).
+- `backend/framework/promptpacks.py` — versioned prompt-pack registry with
+  per-run pinning (issue #19).
+- `package.json` + `scripts/dev.mjs` — `npm run dev` boots the backend on
+  :8080 and serves `static/` (no build step, no containers).
+- Pipeline board on canonical statuses (issue #68, minimal surface): the
+  kanban columns are rendered from `canonical_statuses` reported by
+  `GET /api/framework`, labels/icons stay presentational, and board status
+  changes write `source_kind`/`source_ref` so the framework write path
+  accepts them. `job_applications.canonical_status` is the only persisted
+  lifecycle field; the legacy `stage` column stays synced behind it.
+
+**Staged migration note.** Existing rows have `canonical_status = NULL` —
+they still group on their legacy `stage` fallback in the UI. The one-time
+backfill of legacy jobs/applications/resumes into the framework tables
+(issue #35) is deliberately deferred: it is irreversible, so it must be
+rehearsed against a database copy before it ever runs in a deploy. Do not
+run it casually.
+
 ## Local development
 
 One command from the repo root:

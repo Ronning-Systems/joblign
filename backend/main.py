@@ -179,6 +179,7 @@ class JobResponse(BaseModel):
     remote: Optional[str]
     job_url: Optional[str]
     stage: str
+    canonical_status: Optional[str] = None
     applied_date: Optional[datetime]
     response_received: bool
     notes: Optional[str]
@@ -1554,6 +1555,10 @@ def format_job_response(
         "remote": job.remote,
         "job_url": job.job_url,
         "stage": application.stage,
+        # Canonical status (framework lifecycle field). None for rows that
+        # predate the framework migration until the irreversible backfill
+        # (issue #35) is rehearsed and run; the board falls back to `stage`.
+        "canonical_status": application.canonical_status,
         "applied_date": application.applied_date,
         "response_received": application.response_received,
         "notes": application.notes,

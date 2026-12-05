@@ -984,146 +984,18 @@
             </div>
         </div>
 
-        <div class="grid">
-            <!-- Saved -->
-            <div class="card" id="stage-card-saved">
-                <div class="card-header" data-toggle="saved">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-bookmark"></i> Saved</h2>
-                    </div>
-                    <span class="count" id="stage-count-saved">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-saved"></div>
-                </div>
-            </div>
-
-            <!-- Applied -->
-            <div class="card" id="stage-card-applied">
-                <div class="card-header" data-toggle="applied">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-paper-plane"></i> Applied</h2>
-                    </div>
-                    <span class="count" id="stage-count-applied">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-applied"></div>
-                </div>
-            </div>
-
-            <!-- Phone Screen -->
-            <div class="card" id="stage-card-phone_screen">
-                <div class="card-header" data-toggle="phone_screen">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-phone"></i> Phone Screen</h2>
-                    </div>
-                    <span class="count" id="stage-count-phone_screen">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-phone_screen"></div>
-                </div>
-            </div>
-
-            <!-- Interview -->
-            <div class="card" id="stage-card-interview">
-                <div class="card-header" data-toggle="interview">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-comments"></i> Interview</h2>
-                    </div>
-                    <span class="count" id="stage-count-interview">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-interview"></div>
-                </div>
-            </div>
-
-            <!-- Executive Call -->
-            <div class="card" id="stage-card-executive_call">
-                <div class="card-header" data-toggle="executive_call">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-user-tie"></i> Executive Call</h2>
-                    </div>
-                    <span class="count" id="stage-count-executive_call">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-executive_call"></div>
-                </div>
-            </div>
-
-            <!-- Offered -->
-            <div class="card" id="stage-card-offered">
-                <div class="card-header" data-toggle="offered">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-handshake"></i> Offered</h2>
-                    </div>
-                    <span class="count" id="stage-count-offered">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-offered"></div>
-                </div>
-            </div>
-
-            <!-- Rejected -->
-            <div class="card" id="stage-card-rejected">
-                <div class="card-header" data-toggle="rejected">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-xmark"></i> Rejected</h2>
-                    </div>
-                    <span class="count" id="stage-count-rejected">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-rejected"></div>
-                </div>
-            </div>
-
-            <!-- Withdrawn -->
-            <div class="card" id="stage-card-withdrawn">
-                <div class="card-header" data-toggle="withdrawn">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-undo"></i> Withdrawn</h2>
-                    </div>
-                    <span class="count" id="stage-count-withdrawn">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-withdrawn"></div>
-                </div>
-            </div>
-
-            <!-- Not Pursuing -->
-            <div class="card" id="stage-card-not_pursuing">
-                <div class="card-header" data-toggle="not_pursuing">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-ban"></i> Not Pursuing</h2>
-                    </div>
-                    <span class="count" id="stage-count-not_pursuing">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-not_pursuing"></div>
-                </div>
-            </div>
-
-            <!-- Closed -->
-            <div class="card" id="stage-card-closed">
-                <div class="card-header" data-toggle="closed">
-                    <div class="card-title">
-                        <i class="fas fa-chevron-right chevron"></i>
-                        <h2><i class="fas fa-archive"></i> Closed</h2>
-                    </div>
-                    <span class="count" id="stage-count-closed">0</span>
-                </div>
-                <div class="card-content">
-                    <div class="job-list" id="stageJobs-closed"></div>
-                </div>
-            </div>
+        <div class="grid" id="board-grid">
+            <!-- Stage columns are rendered from the canonical statuses the
+                 framework reports at GET /api/framework — see renderBoardColumns()
+                 in the page script. The ten hardcoded stage-card divs that lived
+                 here before round 1 are now derived from the canonical list so
+                 the board columns follow backend/framework/statuses.py. Legacy
+                 rows without a canonical value fall back to their legacy stage
+                 until the irreversible backfill (issue #35) is rehearsed and
+                 run. Column labels/icons stay a presentation mapping
+                 (statusLabels / STAGE_ICONS); a config store making order and
+                 labels editable without a code change is the remaining part of
+                 issue #68. -->
         </div>
     </div>
 
@@ -1986,11 +1858,13 @@ The AI will automatically extract:
             if (overlay) { overlay.style.display = 'none'; }
         }
 
-        // API Base URL
-        const isProduction = window.location.hostname === 'joblign.ronning.systems' || window.location.hostname.endsWith('.ts.net');
-        const API_URL = isProduction
-            ? `${window.location.origin}/api`
-            : 'http://localhost:8765/api';
+        // API Base URL — always same-origin: the FastAPI backend serves the
+        // SPA (prod: Traefik front door on one host; dev: `npm run dev` on
+        // :8080). The old hardcoded http://localhost:8765/api predated the
+        // round-1 dev entry point and broke every API call when this page was
+        // served from :8080 (columns fell back to the built-in list, stats to
+        // demo values, jobs never loaded).
+        const API_URL = `${window.location.origin}/api`;
 
         // ─── Auth0 Configuration ───
         // The Auth0 values below are envsubst'd at deploy time by
@@ -2328,7 +2202,8 @@ The AI will automatically extract:
             return response;
         }
 
-        // Status mapping for the 10 stages
+        // Presentation mapping only (issue #68): the persisted lifecycle field
+        // is canonical_status on the backend; these labels never become data.
         const statusLabels = {
             saved: 'Saved',
             applied: 'Applied',
@@ -2391,10 +2266,59 @@ The AI will automatically extract:
             }
         }
 
-        // Render jobs
-        const BOARD_STAGES = ['saved', 'applied', 'phone_screen', 'interview', 'executive_call', 'offered', 'rejected', 'withdrawn', 'not_pursuing', 'closed'];
+        // ─── Board on canonical statuses (issue #68, staged migration) ───
+        // backend/framework/statuses.py defines the ten canonical statuses —
+        // the only persisted lifecycle field. statusLabels / STAGE_ICONS below
+        // are a presentation mapping on top. Columns are derived at boot from
+        // GET /api/framework (canonical_statuses); until the irreversible
+        // backfill (#35) is rehearsed and run, rows that predate the framework
+        // have no canonical value and fall back to their legacy stage.
+        const BOARD_COLUMN_DEFAULT = ['saved', 'applied', 'phone_screen', 'interview', 'executive_call', 'offered', 'rejected', 'withdrawn', 'not_pursuing', 'closed'];
+        let boardStatuses = BOARD_COLUMN_DEFAULT.slice();
         const ACTIVE_STAGES = ['saved', 'applied', 'phone_screen', 'interview', 'executive_call', 'offered'];
         const ARCHIVED_STAGES = ['rejected', 'withdrawn', 'not_pursuing', 'closed'];
+
+        // Read the canonical list through the framework settings path. On
+        // failure the board keeps the built-in column set (identical values),
+        // so a settings outage degrades to the pre-migration board shape.
+        async function loadBoardStatuses() {
+            try {
+                const response = await apiFetch(`${API_URL}/framework`);
+                if (!response.ok) throw new Error(`GET /api/framework ${response.status}`);
+                const fw = await response.json();
+                if (Array.isArray(fw.canonical_statuses) && fw.canonical_statuses.length) {
+                    boardStatuses = fw.canonical_statuses.slice();
+                    renderBoardColumns();
+                    renderJobs();
+                }
+            } catch (error) {
+                console.warn('Canonical status fetch failed; board keeps the built-in column set', error);
+            }
+        }
+
+        // Render the kanban columns from the canonical status list. Markup
+        // mirrors the previously hardcoded stage cards — ids, classes, and the
+        // data-toggle structure are unchanged so existing wiring keeps working.
+        function renderBoardColumns() {
+            const grid = document.getElementById('board-grid');
+            if (!grid) return;
+            grid.innerHTML = boardStatuses.map(status => `
+                <div class="card" id="stage-card-${status}">
+                    <div class="card-header" data-toggle="${status}">
+                        <div class="card-title">
+                            <i class="fas fa-chevron-right chevron"></i>
+                            <h2><i class="fas ${STAGE_ICONS[status] || 'fa-circle'}"></i> ${statusLabels[status] || status}</h2>
+                        </div>
+                        <span class="count" id="stage-count-${status}">0</span>
+                    </div>
+                    <div class="card-content">
+                        <div class="job-list" id="stageJobs-${status}"></div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        // Render jobs
         const STAGE_ICONS = {
             saved: 'fa-bookmark',
             applied: 'fa-paper-plane',
@@ -2412,23 +2336,28 @@ The AI will automatically extract:
             // Which stages are visible under the current filter?
             let visibleStages;
             if (currentFilter === 'all') {
-                visibleStages = BOARD_STAGES;
+                visibleStages = boardStatuses;
             } else if (currentFilter === 'active') {
-                visibleStages = ACTIVE_STAGES;
+                visibleStages = boardStatuses.filter(s => ACTIVE_STAGES.includes(s));
             } else if (currentFilter === 'interview') {
-                visibleStages = ['interview', 'executive_call'];
+                visibleStages = boardStatuses.filter(s => ['interview', 'executive_call'].includes(s));
             } else if (currentFilter === 'offer') {
-                visibleStages = ['offered'];
+                visibleStages = boardStatuses.filter(s => s === 'offered');
             } else if (currentFilter === 'archived') {
-                visibleStages = ARCHIVED_STAGES;
+                visibleStages = boardStatuses.filter(s => ARCHIVED_STAGES.includes(s));
             } else {
-                visibleStages = BOARD_STAGES;
+                visibleStages = boardStatuses;
             }
 
             const jobsByStage = {};
-            for (const stage of BOARD_STAGES) jobsByStage[stage] = jobs.filter(j => j.stage === stage);
+            // Group by canonical status (the persisted lifecycle field); rows
+            // that predate the framework fall back to the legacy stage value
+            // until the irreversible backfill (#35) is rehearsed and run.
+            for (const stage of boardStatuses) {
+                jobsByStage[stage] = jobs.filter(j => (j.canonical_status || j.stage) === stage);
+            }
 
-            for (const stage of BOARD_STAGES) {
+            for (const stage of boardStatuses) {
                 const card = document.getElementById('stage-card-' + stage);
                 const container = document.getElementById('stageJobs-' + stage);
                 const countEl = document.getElementById('stage-count-' + stage);
@@ -2666,7 +2595,14 @@ The AI will automatically extract:
                 const response = await apiFetch(`${API_URL}/jobs/${id}/stage`, {
                     method: 'PATCH',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ stage: status })
+                    body: JSON.stringify({
+                        stage: status,
+                        // Framework rule: every lifecycle write carries the
+                        // source that produced it. The board is a manual UI
+                        // write; the ref names the producing surface + action.
+                        source_kind: 'manual',
+                        source_ref: `spa://status-picker/job-${id}/${new Date().toISOString()}`
+                    })
                 });
                 if (!response.ok) throw new Error('Failed to update status');
                 await fetchJobs();
@@ -3256,8 +3192,10 @@ The AI will automatically extract:
         // ─── Initialize App (called only after successful auth) ───
         function initApp() {
             // Initial data fetch from database
+            renderBoardColumns();   // kanban columns exist before the first job render
             fetchJobs();
             fetchStats();
+            loadBoardStatuses();    // swap to framework canonical statuses when resolved
             loadResumeSettingsFromDB();
 
             // Render any saved notifications and ensure the progress panel is

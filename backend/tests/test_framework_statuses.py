@@ -189,3 +189,19 @@ def test_jobs_list_reports_stage_with_same_spelling(client):
     jobs = client.get("/api/jobs").json()
     match = [j for j in jobs if j["id"] == job_id]
     assert match and match[0]["stage"] == "phone_screen"
+
+
+def test_jobs_list_reports_canonical_status(client):
+    """Issue #68 read path: the jobs list exposes canonical_status so the
+    board can group on the framework lifecycle field. The legacy `stage`
+    stays in sync until the deferred backfill (#35)."""
+    job_id = _create_job(client, "Canon Co")
+    jobs = client.get("/api/jobs").json()
+    match = [j for j in jobs if j["id"] == job_id]
+    assert match and match[0]["canonical_status"] == "saved"
+
+    client.patch(f"/api/jobs/{job_id}/stage", json={"stage": "offered", "source_kind": "manual", "source_ref": "s"})
+    jobs = client.get("/api/jobs").json()
+    match = [j for j in jobs if j["id"] == job_id]
+    assert match and match[0]["canonical_status"] == "offered"
+    assert match[0]["stage"] == "offered"
