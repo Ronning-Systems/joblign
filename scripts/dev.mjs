@@ -12,6 +12,16 @@
  * forwards it to the backend process. If DATABASE_URL is unset the backend
  * falls back to a local SQLite file (backend/job_tracker.db) — no Postgres
  * needed for local development.
+ *
+ * AUTH DEFAULT: `npm run dev` runs the LOCAL TEST USER (no Auth0): a
+ * `AUTH_DISABLED=true` backend that auto-provisions a shared test account
+ * (backend/auth.py) backed by the local SQLite DB. Override precedence:
+ *   1. JOBLIGN_DEV_REAL_AUTH=1  → AUTH_DISABLED=false (real Auth0 flow;
+ *      requires localhost:8080 in the Auth0 app's Allowed Callback URLs,
+ *      which is NOT the case today — add it in the Auth0 dashboard first).
+ *   2. AUTH_DISABLED set in your shell or .env → used as-is.
+ *   3. Otherwise → AUTH_DISABLED=true (local test user). Never in production:
+ *      prod runs under Docker, not through this script.
  */
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
@@ -62,9 +72,28 @@ function startBackend(label) {
   } else {
     log("backend DB: DATABASE_URL not set in .env → SQLite fallback (local dev).");
   }
+  // Local test-user auth by default; see the header for the precedence rules.
+  const resolved = { ...process.env, ...dotenv };
+  const realAuthRequested = /^(1|true|yes)$/i.test(String(resolved.JOBLIGN_DEV_REAL_AUTH || ""));
+  let auth_disabled;
+  if (realAuthRequested) {
+    auth_disabled = "false";
+  } else if (resolved.AUTH_DISABLED !== undefined && resolved.AUTH_DISABLED !== "") {
+    auth_disabled = resolved.AUTH_DISABLED;
+  } else {
+    auth_disabled = "true";
+  }
+  delete resolved.JOBLIGN_DEV_REAL_AUTH; // backend doesn't need it; keep env clean
+  if (auth_disabled === "true") {
+    log("auth: LOCAL TEST USER (AUTH_DISABLED=true, auto-provisioned test account).");
+  } else if (realAuthRequested) {
+    log("auth: real Auth0 flow requested (JOBLIGN_DEV_REAL_AUTH).");
+  } else {
+    log("auth: real Auth0 flow (AUTH_DISABLED=false).");
+  }
   const backend = spawn(VENV_PY, ["main.py"], {
     cwd: BACKEND_DIR,
-    env: { ...process.env, ...dotenv, PORT: String(BACKEND_PORT), PYTHONUNBUFFERED: "1" },
+    env: { ...resolved, PORT: String(BACKEND_PORT), PYTHONUNBUFFERED: "1", AUTH_DISABLED: auth_disabled },
     stdio: "inherit",
   });
   backend.on("exit", (code, sig) => {

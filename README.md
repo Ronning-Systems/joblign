@@ -140,7 +140,18 @@ What it does:
   `DATABASE_URL` is unset/commented (its state in `.env`), the backend falls
   back to a **local SQLite** file — no database server is needed for dev, and
   `scripts/dev.mjs` prints which DB mode it chose at startup.
-- Health check: `curl -sf http://localhost:8080/api/health` → `{"overall":"ok",…}`.
+- **Signs you in as a local test user by default** — no Auth0 login. The
+  backend is spawned with `AUTH_DISABLED=true`, which auto-provisions a
+  shared test account (`Test User 1`) backed by the local SQLite DB.
+  Escapes:
+  - `JOBLIGN_DEV_REAL_AUTH=1 npm run dev` — run the **real Auth0 flow**. Note
+    this fails today with an Auth0 "Callback URL mismatch" until
+    `http://localhost:8080` is added to the Auth0 application's Allowed
+    Callback URLs (dashboard change, currently allow-listed for :8765 only).
+  - Auth0 login can also be forced with plain `npm run dev` by setting
+    `AUTH_DISABLED=false` in your shell or `.env` (same callback caveat).
+- Health check: `curl -sf http://localhost:8080/api/health` → `{"overall":"ok",…}`,
+  where `auth_disabled: true` confirms the local test-user mode.
 
 What it does **not** include: no build step, no Docker containers (Postgres /
 fetcher sidecar / Traefik), no test deploy. It is the in-repo frontend + API
