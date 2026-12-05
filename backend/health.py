@@ -83,13 +83,12 @@ async def _probe_postgres() -> tuple[str, str | None]:
     whole DB layer (via ``patch("health._probe_postgres", ...)``)
     without needing sqlalchemy installed in the test venv.
     """
-    from sqlalchemy import text
     from sqlalchemy.exc import SQLAlchemyError
     from models import SessionLocal
+    from framework.dbops import probe_database  # boundary: raw SQL lives in framework/dbops.py
     db = SessionLocal()
     try:
-        db.execute(text("SELECT 1"))
-        return "ok", None
+        return probe_database(db)
     except SQLAlchemyError as e:
         return "down", f"{type(e).__name__}: {e}"
     except Exception as e:
