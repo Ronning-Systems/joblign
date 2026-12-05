@@ -168,7 +168,7 @@ def test_score_persistence_readback():
     try:
         ranking.seed_weighting_versions(db)
         snap = ranking.save_score(
-            db, user_id=1, job_id=10, subscores=SUB,
+            db, user_id=909, job_id=10, subscores=SUB,
             base_pay_floor=280000, base_pay_ceiling=400000, version="v3", run_id=7,
         )
         assert snap["fit_score"] == 58
@@ -178,7 +178,7 @@ def test_score_persistence_readback():
         assert snap["band_qualification"] == "clears"   # floor 280k ≥ 250k
         assert snap["pay_tier"] == 1
 
-        back = ranking.get_score(db, user_id=1, job_id=10, version="v3")
+        back = ranking.get_score(db, user_id=909, job_id=10, version="v3")
         assert back["subscores"] == SUB
         assert back["fit_score"] == 58
         assert back["aggregate"] == 70
@@ -193,8 +193,8 @@ def test_score_write_is_deterministic():
     db = SessionLocal()
     try:
         ranking.seed_weighting_versions(db)
-        a = ranking.save_score(db, 1, 20, SUB, 280000, 400000, "v3")
-        b = ranking.save_score(db, 1, 20, SUB, 280000, 400000, "v3")
+        a = ranking.save_score(db, 909, 20, SUB, 280000, 400000, "v3")
+        b = ranking.save_score(db, 909, 20, SUB, 280000, 400000, "v3")
         assert a["aggregate"] == b["aggregate"] == 70
         assert a["fit_score"] == b["fit_score"] == 58
     finally:
@@ -207,7 +207,7 @@ def test_missing_subscore_rejected():
     db = SessionLocal()
     try:
         with pytest.raises(ValueError):
-            ranking.save_score(db, 1, 30, {"technical": 80}, 280000, 400000, "v3")
+            ranking.save_score(db, 909, 30, {"technical": 80}, 280000, 400000, "v3")
     finally:
         db.close()
 
@@ -218,15 +218,15 @@ def test_model_free_rerank_reproduces_stored_verdict():
     db = SessionLocal()
     try:
         ranking.seed_weighting_versions(db)
-        ranking.save_score(db, 1, 10, SUB, 280000, 400000, "v3")
-        out = ranking.rerank_all(db, 1, "v1")
+        ranking.save_score(db, 909, 10, SUB, 280000, 400000, "v3")
+        out = ranking.rerank_all(db, 909, "v1")
         assert out["mismatches"] == 0
         v1 = [r for r in out["ranked"] if r["weighting_version"] == "v1"]
         # v1 fit-only: same sub-scores, fit weights 30/25/15/30
         direct = weighting.compute_score(SUB, 280000, 400000, "v1")
         assert v1 and v1[0]["aggregate"] == direct
         # deterministic: rerunning produces identical data
-        again = ranking.rerank_all(db, 1, "v1")
+        again = ranking.rerank_all(db, 909, "v1")
         assert again["ranked"] == out["ranked"]
     finally:
         db.close()
@@ -238,8 +238,8 @@ def test_rerank_matches_direct_computation():
     db = SessionLocal()
     try:
         ranking.seed_weighting_versions(db)
-        ranking.save_score(db, 1, 10, SUB, 200000, 240000, "v3")
-        out = ranking.rerank_all(db, 1, "v2")["ranked"]
+        ranking.save_score(db, 909, 10, SUB, 200000, 240000, "v3")
+        out = ranking.rerank_all(db, 909, "v2")["ranked"]
         direct = weighting.compute_score(SUB, 200000, 240000, "v2")
         assert out and out[0]["aggregate"] == direct
         # hard edge survives the switch: band below floor contributes nothing

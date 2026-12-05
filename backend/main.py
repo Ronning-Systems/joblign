@@ -71,6 +71,9 @@ from framework.statuses import (
     StatusSourceError,
 )
 from framework import registry as framework_registry
+from framework import ranking as framework_ranking
+from framework import weighting as framework_weighting
+from framework import seed_demo as framework_seed_demo
 from framework import profile as framework_profile
 from framework import settings as framework_settings
 from framework.dbops import probe_database
@@ -101,6 +104,15 @@ async def startup_event():
     db = SessionLocal()
     try:
         framework_registry.sweep_stale_running(db)
+        # Local-dev only: seed the fictional scored demo jobs the ranking
+        # view renders (issue #20). Never active in a deployed environment.
+        from auth import AUTH_DISABLED
+
+        if AUTH_DISABLED:
+            from auth import _get_or_create_dev_user
+
+            dev_user = _get_or_create_dev_user(db)
+            framework_seed_demo.ensure_demo_jobs(db, dev_user.id)
     finally:
         db.close()
 
@@ -1435,6 +1447,151 @@ def get_framework_settings(current_user: User = Depends(get_current_user)):
     resolved = framework_settings.resolve_settings(current_user.id)
     resolved["canonical_statuses"] = list(CANONICAL_STATUSES)
     return resolved
+
+
+@app.get("/api/framework/ranking")
+def get_ranking(
+    weighting_version: Optional[str] = None,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """The ranking/shortlist view (issue #20): every job of the calling user
+    with its stored sub-scores under ``weighting_version`` (default: the
+    persisted active version), ordered by ``shortlist_order``.
+
+    Order: ranked postings that clear the band qualification first (the
+    engine's ``shortlist_order``), then ``"fails"`` postings (a shortlisting
+    hard stop — shown for visibility, never on top), then unscored jobs at
+    the end with ``fit_score: null``. Scores are read from storage only;
+    nothing is invented server-side on GET.
+    """
+    framework_ranking.seed_weighting_versions(db)
+    version = weighting_version or framework_ranking.active_version(db)
+    if not framework_weighting.is_known_version(version):
+        raise HTTPException(status_code=422, detail=f"unknown weighting version: {version}")
+    return _ranking_payload(db, current_user.id, version)
+
+
+@app.post("/api/framework/ranking/rerank")
+def rerank_ranking(
+    body: dict,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Re-rank every saved score under ``body['weighting_version']`` — the
+    model-free path (``rerank_recompute`` from stored sub-scores, the
+    uniform ``fit_rescale_factor`` fallback for legacy rows) — persist the
+    recomputed scores, and return the same shape as the GET. Unknown or
+    missing version: 422.
+    """
+    version = body.get("weighting_version") if isinstance(body, dict) else None
+    if not version:
+        raise HTTPException(status_code=422, detail="weighting_version is required")
+    if not framework_weighting.is_known_version(version):
+        raise HTTPException(status_code=422, detail=f"unknown weighting version: {version}")
+    framework_ranking.rerank_all(db, current_user.id, version)  # zero-mismatch invariant check
+
+    from models import RankingScore
+
+    job_ids = [
+        row[0]
+        for row in db.query(RankingScore.job_id)
+        .filter(RankingScore.user_id == current_user.id)
+        .distinct()
+    ]
+    for job_id in job_ids:
+        source = framework_ranking.first_scored_row(db, current_user.id, job_id)
+        result = framework_ranking.rerank_recompute(db, current_user.id, job_id, version)
+        if result is None or result.get("subscores") is None:
+            continue  # legacy row without sub-scores and no uniform factor: unrankable, not guessed
+        framework_ranking.save_score(
+            db,
+            current_user.id,
+            job_id,
+            result["subscores"],
+            source.base_pay_floor,
+            source.base_pay_ceiling,
+            version=version,
+            run_id=source.run_id,
+        )
+    return _ranking_payload(db, current_user.id, version)
+
+
+def _ranking_payload(db: Session, user_id: int, version: str) -> dict:
+    """Shared response shape for the ranking GET and the rerank POST."""
+    from models import RankingScore
+
+    scored = {
+        row.job_id: framework_ranking._row_snapshot(row)
+        for row in db.query(RankingScore)
+        .filter(RankingScore.user_id == user_id, RankingScore.weighting_version == version)
+        .all()
+    }
+
+    jobs = db.query(Job).filter(Job.user_id == user_id).all()
+
+    def _view(job: Job) -> dict:
+        snap = scored.get(job.id)
+        if snap is None:
+            return {
+                "job_id": job.public_job_id or str(job.id),
+                "pk": job.id,
+                "title": job.position,
+                "company": job.company,
+                "location": job.location,
+                "fit_score": None,
+                "fit_component": None,
+                "band": None,
+                "subscores": None,
+                "pay_tier": None,
+                "band_qualification": None,
+                "weighting_version": version,
+            }
+        return {
+            "job_id": job.public_job_id or str(job.id),
+            "pk": job.id,
+            "title": job.position,
+            "company": job.company,
+            "location": job.location,
+            "fit_score": snap["aggregate"],
+            "fit_component": snap["fit_score"],
+            "band": snap["verdict"],
+            "subscores": {
+                "technical": snap["subscores"]["technical"],
+                "experience": snap["subscores"]["experience"],
+                "behavioral": snap["subscores"]["behavioral"],
+                "career": snap["subscores"]["career"],
+                "pay": snap["pay_score"],
+            },
+            "pay_tier": snap["pay_tier"],
+            "band_qualification": snap["band_qualification"],
+            "weighting_version": snap["weighting_version"],
+        }
+
+    views = {job.id: _view(job) for job in jobs}
+
+    # Reuse the engine's own ordering for the shortlist part, then "fails"
+    # rows (hard stop — shown for visibility, never on top), then unscored
+    # jobs at the end with fit_score: null.
+    ordered_pks = [entry["job_id"] for entry in framework_ranking.shortlist_order(db, user_id, version)[0]["shortlist"]]
+    fails_pks = sorted(
+        (
+            snap["job_id"]
+            for snap in scored.values()
+            if snap["band_qualification"] == "fails"
+        ),
+        key=lambda pk: int(scored[pk]["aggregate"] or 0),
+        reverse=True,
+    )
+    rows: List[dict] = [views[pk] for pk in ordered_pks if pk in views]
+    rows.extend(views[pk] for pk in fails_pks if pk in views)
+    scored_pks = set(scored.keys())
+    rows.extend(views[job.id] for job in jobs if job.id not in scored_pks)
+    return {
+        "weighting_version": version,
+        "weighting_versions": framework_weighting.list_versions(),
+        "jobs": rows,
+    }
 
 
 @app.get("/api/runs")
