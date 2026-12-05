@@ -4,6 +4,11 @@ import re
 import logging
 from pathlib import Path
 
+# Allow `python -m uvicorn backend.main:app` from the repo root: the
+# backend modules (models, agents, auth, framework) are siblings of this
+# file, not a subpackage the import system can resolve on its own.
+sys.path.insert(0, str(Path(__file__).parent))
+
 # Setup logging to file
 log_dir = Path(__file__).parent
 log_file = log_dir / "backend.log"
@@ -54,6 +59,21 @@ from agents import agent_service
 from auth import get_current_user
 from ssrf import is_url_safe
 from health import router as health_router
+from framework.statuses import (
+    CANONICAL_STATUSES,
+    ACTIVE_STATUSES,
+    ARCHIVED_STATUSES,
+    canonical_for_stage,
+    stage_for_status,
+    validate_status,
+    require_source,
+    StatusValidationError,
+    StatusSourceError,
+)
+from framework import registry as framework_registry
+from framework import profile as framework_profile
+from framework import settings as framework_settings
+from framework.dbops import probe_database
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +95,14 @@ app.add_middleware(
 @app.on_event("startup")
 async def startup_event():
     init_db()
+    # Boot-time sweep: runs left queued/running by a dead process are
+    # marked failed so nothing claims to be in flight forever (issue #8
+    # restart rule). Also records the installed portal set choice.
+    db = SessionLocal()
+    try:
+        framework_registry.sweep_stale_running(db)
+    finally:
+        db.close()
 
 
 # Auth endpoints
@@ -121,6 +149,11 @@ class ApplicationUpdate(BaseModel):
     applied_date: Optional[datetime] = None
     response_received: Optional[bool] = None
     notes: Optional[str] = None
+    # Provenance for this write (framework rule: every lifecycle write
+    # records what produced it). One of source_kind message|run|manual
+    # plus the identifier that produced the change.
+    source_kind: Optional[str] = None
+    source_ref: Optional[str] = None
 
 
 class BaseResumeCreate(BaseModel):
@@ -245,6 +278,7 @@ async def create_job(
         job_id=job.id,
         user_id=current_user.id,
         stage="saved",
+        canonical_status="saved",
         history=[
             {
                 "date": datetime.utcnow().isoformat(),
@@ -680,17 +714,32 @@ def update_stage(job_id: int, update: ApplicationUpdate, db: Session = Depends(g
     if not application:
         raise HTTPException(status_code=404, detail="Application not found")
 
-    # Add history entry if stage changed
+    # Framework status write path (backend/framework/statuses.py):
+    # the value must be a canonical status and the write must carry the
+    # source that produced it; a rejected write leaves the row untouched.
     if update.stage and update.stage != application.stage:
+        try:
+            # Unrecognised label → rejected, same as a non-canonical value.
+            canonical = validate_status(canonical_for_stage(update.stage) or update.stage)
+            require_source(update.source_kind, update.source_ref)
+        except (StatusValidationError, StatusSourceError) as exc:
+            db.rollback()
+            raise HTTPException(status_code=422, detail=str(exc))
+
         history_entry = {
             "date": datetime.utcnow().isoformat(),
             "action": f"stage_changed",
             "from": application.stage,
             "to": update.stage,
             "notes": update.notes or f"Stage changed to {update.stage}",
+            "source_kind": update.source_kind,
+            "source_ref": update.source_ref,
         }
         application.history = (application.history or []) + [history_entry]
         application.stage = update.stage
+        # The canonical status is the only lifecycle field workflows write;
+        # the route syncs it from the same validated value.
+        application.canonical_status = canonical
 
     # Update other fields
     if update.applied_date is not None:
@@ -715,16 +764,72 @@ def update_stage(job_id: int, update: ApplicationUpdate, db: Session = Depends(g
 # concurrent activities on the same job don't clobber each other. Each value:
 # {"status": "processing"|"completed"|"error", "activity": str, "error": str, ...}
 _generation_status = {}
+# (job_id, activity) -> framework_runs.id. Set when a start route
+# registers the run; _set_generation_status mirrors every transition to
+# the durable registry so progress survives a restart.
+_run_bindings = {}
+
+
+def _bind_run(job_id: int, activity: str, run_id: Optional[int]):
+    if run_id:
+        _run_bindings[(job_id, activity)] = run_id
+
+
+def _run_cancelled(job_id: int, activity: str) -> bool:
+    """Whether the registered run for this activity was cancelled before
+    the background work started (cancellation is registry-backed)."""
+    run_id = _run_bindings.get((job_id, activity))
+    if not run_id:
+        return False
+    db = SessionLocal()
+    try:
+        return framework_registry.is_cancelled(db, run_id)
+    finally:
+        db.close()
 
 
 def _set_generation_status(job_id: int, activity: str, status: str, **kwargs):
-    """Thread-safe helper to update the in-memory status for an activity."""
+    """Thread-safe helper to update the in-memory status for an activity,
+    and mirror the transition onto the durable run registry."""
     _generation_status[(job_id, activity)] = {
         "status": status,
         "activity": activity,
         "updated_at": datetime.utcnow().isoformat(),
         **kwargs,
     }
+    # Durability mirror (never breaks generation on registry failure).
+    run_id = _run_bindings.get((job_id, activity))
+    if run_id:
+        state_map = {"processing": framework_registry.STATE_RUNNING,
+                     "completed": framework_registry.STATE_COMPLETED,
+                     "error": framework_registry.STATE_FAILED}
+        state = state_map.get(status)
+        db = SessionLocal()
+        try:
+            if state is None:
+                return
+            if status == "processing":
+                framework_registry.record_progress(
+                    db, run_id, kwargs.get("step") or "", kwargs.get("percent") or 0
+                )
+                if _generation_status[(job_id, activity)].get("status") == "processing" and state == framework_registry.STATE_RUNNING:
+                    run = framework_registry.get_run(db, run_id)
+                    if run is not None and run.state == framework_registry.STATE_QUEUED:
+                        framework_registry.set_state(db, run_id, framework_registry.STATE_RUNNING)
+            else:
+                framework_registry.set_state(
+                    db, run_id, state,
+                    step=kwargs.get("step"), percent=kwargs.get("percent"),
+                    error=kwargs.get("error"),
+                )
+        except Exception:
+            logger.warning("[registry] failed to mirror status for run_id=%s", run_id, exc_info=True)
+            try:
+                db.rollback()
+            except Exception:
+                pass
+        finally:
+            db.close()
 
 
 def _progress(job_id: int, activity: str, step: str, percent: int):
@@ -738,6 +843,10 @@ def _do_generate_resume(job_id: int, user_id: int, job_description: str, example
     from sqlalchemy.orm.attributes import flag_modified
     import time
     overall_start = time.monotonic()
+    if _run_cancelled(job_id, "resume"):
+        # Cancelled before the work could start (registry-backed rule).
+        _set_generation_status(job_id, "resume", "error", error="Cancelled before start", step="Cancelled", percent=0)
+        return
     try:
         _progress(job_id, "resume", "Preparing inputs", 5)
         # Run the async agent in a new event loop (NO DB session held during generation)
@@ -1008,6 +1117,14 @@ async def generate_job_resume(
     logger.info(f"[generate-resume] Using model: {actual_model} (override={model_override})")
 
     # Launch background generation
+    # Register the run first (framework run registry, issue #8): one run
+    # row per generation action with version pins, and profile snapshot.
+    try:
+        run = framework_registry.create_run(db, user_id=current_user.id, workflow="resume_generation", job_id=job_id)
+        _bind_run(job_id, "resume", run.id)
+    except Exception:
+        logger.warning("[generate-resume] run registration failed; continuing in-memory", exc_info=True)
+
     _set_generation_status(job_id, "resume", "processing", step="Queued", percent=0)
     background_tasks.add_task(
         _do_generate_resume,
@@ -1035,6 +1152,13 @@ async def get_generate_resume_status(
         raise HTTPException(status_code=404, detail="Job not found")
 
     status = _generation_status.get((job_id, "resume"), {"status": "unknown"})
+
+    # Registry fallback: after a restart the in-memory cache is empty, so
+    # reconstruct the status from the durable run record (issue #8).
+    if status.get("status") == "unknown":
+        run = framework_registry.latest_run(db, current_user.id, job_id, "resume_generation")
+        if run is not None:
+            status = framework_registry.status_view(run)
 
     # If completed, return the full result
     if status.get("status") == "completed":
@@ -1221,21 +1345,43 @@ def get_stats(db: Session = Depends(get_db), current_user: User = Depends(get_cu
 
     stats = {"total": db.query(Job).filter(Job.user_id == current_user.id).count(), "by_stage": {}}
 
-    # Count by stage (filtered by user)
-    stage_counts = (
-        db.query(JobApplication.stage, func.count(JobApplication.id))
+    # Count by CANONICAL STATUS but report the old stage labels via the
+    # framework mapping (backend/framework/statuses.py) so the dashboard
+    # keeps its current shape while the lifecycle truth lives in
+    # job_applications.canonical_status. Rows that never received a
+    # canonical status (NULL) fall back to grouping by their legacy
+    # stage value so nothing disappears from the counts.
+    status_counts = (
+        db.query(JobApplication.canonical_status, func.count(JobApplication.id))
         .join(Job, JobApplication.job_id == Job.id)
         .filter(Job.user_id == current_user.id)
-        .group_by(JobApplication.stage)
+        .group_by(JobApplication.canonical_status)
         .all()
     )
+    null_canonical = 0
+    for status_value, count in status_counts:
+        if status_value is None:
+            null_canonical += count
+            continue
+        stage_label = stage_for_status(status_value)
+        label = stage_label if stage_label is not None else status_value
+        stats["by_stage"][label] = stats["by_stage"].get(label, 0) + count
 
-    for stage, count in stage_counts:
-        stats["by_stage"][stage] = count
+    if null_canonical:
+        legacy_counts = (
+            db.query(JobApplication.stage, func.count(JobApplication.id))
+            .join(Job, JobApplication.job_id == Job.id)
+            .filter(Job.user_id == current_user.id, JobApplication.canonical_status.is_(None))
+            .group_by(JobApplication.stage)
+            .all()
+        )
+        for stage_label, count in legacy_counts:
+            if stage_label is not None:
+                stats["by_stage"][stage_label] = stats["by_stage"].get(stage_label, 0) + count
 
     # Active = saved, applied, phone_screen, interview, executive_call, offered
-    active_stages = ["saved", "applied", "phone_screen", "interview", "executive_call", "offered"]
-    archived_stages = ["rejected", "withdrawn", "closed", "not_pursuing"]
+    active_stages = ACTIVE_STATUSES
+    archived_stages = ARCHIVED_STATUSES
     stats["active"] = sum(stats["by_stage"].get(s, 0) for s in active_stages)
     stats["interviews"] = stats["by_stage"].get("interview", 0) + stats["by_stage"].get(
         "executive_call", 0
@@ -1244,6 +1390,99 @@ def get_stats(db: Session = Depends(get_db), current_user: User = Depends(get_cu
     stats["archived"] = sum(stats["by_stage"].get(s, 0) for s in archived_stages)
 
     return stats
+
+
+# --------------------------------------------------------------------------
+# Framework surface (M1 foundation) — thin routes over backend/framework/.
+# The policy lives in the framework package; these endpoints add no SQL
+# and no workflow rules of their own.
+# --------------------------------------------------------------------------
+
+
+def _profile_payload(prof) -> dict:
+    data = {"user_id": prof.user_id}
+    for field in framework_profile.PROFILE_FIELDS:
+        data[field] = getattr(prof, field)
+    return data
+
+
+@app.get("/api/profile")
+def get_candidate_profile(db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Read the calling account's candidate profile. 404 with a body that
+    names the missing profile when the account has none."""
+    prof = framework_profile.get_or_none(db, current_user.id)
+    if prof is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No candidate profile exists for this account (user_id={current_user.id}); create one with PUT /api/profile",
+        )
+    return _profile_payload(prof)
+
+
+@app.put("/api/profile")
+def put_candidate_profile(values: dict, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Create or update the calling account's candidate profile."""
+    prof = framework_profile.upsert_profile(db, current_user.id, values or {})
+    return _profile_payload(prof)
+
+
+@app.get("/api/framework")
+def get_framework_settings(current_user: User = Depends(get_current_user)):
+    """Active framework settings: weighting version, prompt pack version,
+    framework version, and the installed portal set — the same resolution
+    every run pins at start."""
+    resolved = framework_settings.resolve_settings(current_user.id)
+    resolved["canonical_statuses"] = list(CANONICAL_STATUSES)
+    return resolved
+
+
+@app.get("/api/runs")
+def list_framework_runs(
+    job_id: Optional[int] = None,
+    workflow: Optional[str] = None,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """List the calling user's registered runs (durable run registry)."""
+    runs = framework_registry.list_runs(db, current_user.id, job_id=job_id, workflow=workflow, limit=max(1, min(int(limit), 200)))
+    out = []
+    for run in runs:
+        view = framework_registry.status_view(run)
+        view.update({
+            "id": run.id,
+            "job_id": run.job_id,
+            "workflow": run.workflow,
+            "prompt_pack_version": run.prompt_pack_version,
+            "weighting_version": run.weighting_version,
+            "framework_version": run.framework_version,
+            "created_at": run.created_at.isoformat() if run.created_at else None,
+        })
+        out.append(view)
+    return out
+
+
+@app.get("/api/runs/{run_id}")
+def get_framework_run(run_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    run = framework_registry.get_run(db, run_id, user_id=current_user.id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+    view = framework_registry.status_view(run)
+    view["events"] = [
+        {"seq": ev.seq, "kind": ev.kind, "payload": ev.payload}
+        for ev in framework_registry.events_for_run(db, run_id)
+    ]
+    return view
+
+
+@app.post("/api/runs/{run_id}/cancel")
+def cancel_framework_run(run_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
+    """Cancel a queued or in-flight run; its state becomes cancelled and
+    the work never starts."""
+    if framework_registry.get_run(db, run_id, user_id=current_user.id) is None:
+        raise HTTPException(status_code=404, detail=f"Run {run_id} not found")
+    run = framework_registry.cancel_run(db, run_id, user_id=current_user.id)
+    return {"run_id": run.id, "state": run.state}
 
 
 def _generate_unique_public_job_id(db: Session) -> str:
@@ -1395,6 +1634,9 @@ def delete_base_cover_letter(letter_id: int, db: Session = Depends(get_db), curr
 
 async def _do_generate_cover_letter(job_id: int, user_id: int, job_description: str, resume_content: Optional[str], example_cover_letters: list, target_role: Optional[str], company: Optional[str], position: Optional[str], model_override: Optional[str]):
     """Background cover letter generation (mirrors _do_generate_resume)."""
+    if _run_cancelled(job_id, "cover-letter"):
+        _set_generation_status(job_id, "cover-letter", "error", error="Cancelled before start", step="Cancelled", percent=0)
+        return
     db = SessionLocal()
     try:
         _progress(job_id, "cover-letter", "Generating cover letter", 25)
@@ -1479,6 +1721,13 @@ async def generate_job_cover_letter(job_id: int, request: dict, background_tasks
 
     model_override = request.get("model")
 
+    # Register the run (framework run registry) with version pins.
+    try:
+        run = framework_registry.create_run(db, user_id=current_user.id, workflow="cover_letter_generation", job_id=job_id)
+        _bind_run(job_id, "cover-letter", run.id)
+    except Exception:
+        logger.warning("[generate-cover-letter] run registration failed; continuing in-memory", exc_info=True)
+
     _set_generation_status(job_id, "cover-letter", "processing", step="Queued", percent=0)
     background_tasks.add_task(
         _do_generate_cover_letter,
@@ -1503,6 +1752,10 @@ async def get_generate_cover_letter_status(job_id: int, db: Session = Depends(ge
         raise HTTPException(status_code=404, detail="Job not found")
 
     status = _generation_status.get((job_id, "cover-letter"), {"status": "unknown"})
+    if status.get("status") == "unknown":
+        run = framework_registry.latest_run(db, current_user.id, job_id, "cover_letter_generation")
+        if run is not None:
+            status = framework_registry.status_view(run)
     if status.get("status") == "completed":
         latest = db.query(GeneratedCoverLetter).filter(GeneratedCoverLetter.job_id == job_id).order_by(GeneratedCoverLetter.updated_at.desc()).first()
         if latest:
@@ -1952,6 +2205,7 @@ async def create_job_from_url(request: dict, background_tasks: BackgroundTasks, 
         job_id=job.id,
         user_id=current_user.id,
         stage="saved",
+        canonical_status="saved",
         history=[{"date": datetime.utcnow().isoformat(), "action": "job_added", "notes": "Job added from URL"}],
     )
     db.add(application)

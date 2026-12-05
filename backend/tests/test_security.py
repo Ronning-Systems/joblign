@@ -29,8 +29,11 @@ TEST_DB_URL = f"sqlite:///{TEST_DB_PATH}"
 _test_engine = create_engine(TEST_DB_URL, connect_args={"check_same_thread": False})
 TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_test_engine)
 
-models.engine = _test_engine
-models.SessionLocal = TestingSessionLocal
+# NOTE: the engine/session swap onto models happens in the autouse module
+# fixture below (at test time), NOT at collection import time. Doing it at
+# import poisoned every other module that imports models.SessionLocal
+# after this file's collection.
+
 
 # Now it's safe to import the app.
 from auth import get_current_user  # noqa: E402
@@ -39,7 +42,21 @@ from main import app  # noqa: E402
 import pytest
 from fastapi.testclient import TestClient
 
-from models import GeneratedCoverLetter, GeneratedResume, Job, JobApplication, SessionLocal, User  # noqa: E402
+from models import GeneratedCoverLetter, GeneratedResume, Job, JobApplication, User  # noqa: E402
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _swap_models_engine():
+    """Point models.engine/SessionLocal at this module's throw-away DB for
+    the duration of the module (so the app's startup migrations and routes
+    use the test DB), and restore the originals afterwards so later test
+    modules aren't affected."""
+    import models
+    saved = (models.engine, models.SessionLocal)
+    models.engine = _test_engine
+    models.SessionLocal = TestingSessionLocal
+    yield
+    models.engine, models.SessionLocal = saved
 
 
 def _reset_test_db():
@@ -54,7 +71,7 @@ def _reset_test_db():
 @pytest.fixture
 def db():
     _reset_test_db()
-    db = SessionLocal()
+    db = TestingSessionLocal()
     try:
         yield db
     finally:
@@ -64,7 +81,7 @@ def db():
             TEST_DB_PATH.unlink()
 
 
-def _make_user(db: SessionLocal, suffix: str) -> User:
+def _make_user(db, suffix: str) -> User:
     user = User(
         auth0_id=f"test-{suffix}-{uuid.uuid4().hex[:8]}",
         email=f"test-{suffix}@example.com",
@@ -76,7 +93,7 @@ def _make_user(db: SessionLocal, suffix: str) -> User:
     return user
 
 
-def _make_job_with_resume(db: SessionLocal, user: User) -> tuple[Job, GeneratedResume]:
+def _make_job_with_resume(db, user: User) -> tuple[Job, GeneratedResume]:
     job = Job(
         company="Acme",
         position="Engineer",
