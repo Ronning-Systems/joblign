@@ -95,6 +95,43 @@ tailored cover letters, and align your resume to each role.
 └────────────────────────────────────────────────────────┘
 ```
 
+## Local development
+
+One command from the repo root:
+
+```bash
+npm run dev
+```
+
+What it does:
+- Spawns the FastAPI backend with `backend/venv/bin/python backend/main.py`
+  on **http://localhost:8080** (the backend serves the `static/` SPA at `/`).
+- Loads `.env` from the repo root and forwards it to the backend. If
+  `DATABASE_URL` is unset/commented (its state in `.env`), the backend falls
+  back to a **local SQLite** file — no database server is needed for dev, and
+  `scripts/dev.mjs` prints which DB mode it chose at startup.
+- Health check: `curl -sf http://localhost:8080/api/health` → `{"overall":"ok",…}`.
+
+What it does **not** include: no build step, no Docker containers (Postgres /
+fetcher sidecar / Traefik), no test deploy. It is the in-repo frontend + API
+only.
+
+Sub-scripts:
+- `npm run dev:backend` — backend only on port 8080 (env `PORT` to change).
+- `npm run dev:frontend` — static-only file server on port 8081 (env
+  `FRONTEND_PORT` to change). Serves `static/` with SPA fallback; **`/api`
+  calls will not work** — use `npm run dev` for the full stack.
+
+Prerequisites:
+- Node ≥ 18 (no npm packages are installed — the dev orchestrator is zero
+  dependency).
+- `backend/venv` with Python 3.12: `cd backend && python3.12 -m venv venv &&
+  ./venv/bin/pip install -r requirements.txt`. If the venv is missing,
+  `npm run dev` prints this instruction and exits instead of failing silently.
+- A populated `.env` (see `.env.example` for the key names).
+
+Ctrl-C stops everything the orchestrator started; re-running works.
+
 ### Tech Stack
 - **Backend**: Python 3.11, FastAPI, SQLAlchemy
 - **Database**: PostgreSQL 16 in production, SQLite for local dev

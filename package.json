@@ -1,0 +1,15 @@
+{
+  "name": "joblign",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Joblign — Get aligned for success. Local dev entry point for the FastAPI backend + static SPA.",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev.mjs all",
+    "dev:backend": "node scripts/dev.mjs backend",
+    "dev:frontend": "node scripts/dev.mjs frontend"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
