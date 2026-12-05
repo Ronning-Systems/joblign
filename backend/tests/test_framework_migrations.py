@@ -14,6 +14,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 FRAMEWORK_TABLES = {
     "framework_seen_postings",
     "framework_ranking_scores",
+    "framework_weighting_versions",
     "framework_runs",
     "framework_run_events",
     "framework_prompt_packs",
@@ -58,8 +59,10 @@ def test_migration_up_down_up_on_configured_target(tmp_path):
     assert not missing, f"upgrade head missing tables: {missing}"
     assert PRE_EXISTING_TABLES <= tables
 
-    # downgrade one revision → framework tables gone, pre-existing intact
-    assert _run_alembic(url, "downgrade", "-1").returncode == 0
+    # downgrade back to the pre-framework baseline (two framework revisions
+    # now: 6f52424544c8 foundation, e7c1a9d42015 weighting/sub-scores) →
+    # framework tables gone, pre-existing intact
+    assert _run_alembic(url, "downgrade", "453348d81a12").returncode == 0
     tables = _tables(db_path)
     assert not (FRAMEWORK_TABLES & tables)
     assert PRE_EXISTING_TABLES <= tables

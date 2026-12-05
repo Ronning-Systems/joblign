@@ -16,10 +16,12 @@ from typing import Optional
 # framework code is live.
 FRAMEWORK_VERSION = "joblign-framework-0.1.0"
 
-# Weighting registry is a later-milestone deliverable; today a single
-# score per artifact exists, so the pin records the pre-weighting state
-# explicitly rather than pretending a registry is live.
-DEFAULT_WEIGHTING_VERSION = "legacy-single-score-v0"
+from framework import weighting as _weighting
+
+# Weighting versions live in framework/weighting.py and are persisted to
+# framework_weighting_versions by framework/ranking.seed_weighting_versions
+# (issues #16/#17). The default pin is the registry's current version.
+DEFAULT_WEIGHTING_VERSION = _weighting.CURRENT_VERSION
 
 # Prompt packs are loaded from versioned markdown in a later milestone;
 # today prompts live inline in backend/agents.py, and the pin records

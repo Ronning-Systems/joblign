@@ -319,7 +319,7 @@ class RankingScore(Base):
     job_id = Column(Integer, ForeignKey("jobs.id"), nullable=False, index=True)
     weighting_version = Column(String, nullable=False)   # not null: a score without its weighting version is meaningless
     run_id = Column(Integer, index=True)
-    # The four fit dimensions plus the computed pay score.
+    # J1 named columns (semantic names, kept for compatibility).
     dimension_fit = Column(String)
     dimension_growth = Column(String)
     dimension_stability = Column(String)
@@ -327,6 +327,42 @@ class RankingScore(Base):
     pay_score = Column(String)
     aggregate = Column(String)
     verdict = Column(String)
+    # Canonical scoring columns (issues #16/#17): the four model-scored
+    # dimensions under their registry names, the deterministic fit component,
+    # the posted pay band the pay dimension was computed from, and the
+    # band qualification ("fails" is a shortlisting hard stop). Nullable —
+    # a legacy row may predate sub-score storage.
+    score_technical = Column(Integer)
+    score_experience = Column(Integer)
+    score_behavioral = Column(Integer)
+    score_career = Column(Integer)
+    fit_score = Column(Integer)
+    base_pay_floor = Column(Integer)
+    base_pay_ceiling = Column(Integer)
+    pay_tier = Column(Integer)
+    band_qualification = Column(String)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+
+class WeightingVersion(Base):
+    """Persisted weighting registry row: what a score means.
+
+    The registry is defined in backend/framework/weighting.py and seeded
+    here (issue #16: persist the registry rows it reads from). A score row
+    references this table by name, so every stored aggregate is
+    attributable to an explicit, reviewable weight set.
+    """
+
+    __tablename__ = "framework_weighting_versions"
+
+    version = Column(String, primary_key=True)
+    label = Column(String)
+    description = Column(Text)
+    weights_json = Column(Text, nullable=False)   # JSON: dimension -> weight
+    bands_json = Column(Text)                     # JSON: verdict name -> floor
+    pay_basis = Column(String, default="floor")   # "floor" | "ceiling"
+    notes = Column(Text)
+    active = Column(Boolean, default=False, nullable=False)
     created_at = Column(DateTime, default=datetime.utcnow)
 
 
