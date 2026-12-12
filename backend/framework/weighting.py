@@ -303,6 +303,12 @@ def sort_key(score: int, tier: Optional[int]) -> Tuple[int, int]:
     return (-(score + (3 - t) * 20), t, -score)
 
 
+def list_versions() -> List[str]:
+    """The registry version ids, ordered oldest to newest — the allowed
+    values for a weighting_version reference."""
+    return list(WEIGHTING_VERSIONS)
+
+
 def registry_rows() -> List[Dict[str, Any]]:
     """The registry as persistence-ready rows (no raw SQL here; the caller
     writes them through the storage layer)."""
